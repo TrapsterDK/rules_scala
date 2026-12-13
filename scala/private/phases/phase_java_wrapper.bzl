@@ -7,6 +7,7 @@
 # uses the wrapper for the Unix launcher.
 #
 load("@bazel_skylib//lib:paths.bzl", "paths")
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//scala/private:rule_impls.bzl", "java_bin_rlocationpath")
 
 def phase_java_wrapper_repl(ctx, p):
@@ -52,7 +53,7 @@ def _phase_java_wrapper(
 
     java = java_bin_rlocationpath(ctx)
     if paths.is_absolute(java):
-        find_java = "JAVA_EXEC_TO_USE=${{REAL_EXTERNAL_JAVA_BIN:-{java}}}".format(java = java)
+        find_java = "JAVA_EXEC_TO_USE=${{REAL_EXTERNAL_JAVA_BIN:-{java}}}".format(java = shell.quote(java))
     else:
         # The launcher exports JAVA_RUNFILES and RUNFILES_MANIFEST_FILE. Without a
         # runfiles tree (--noenable_runfiles) java is only in the manifest.
@@ -75,7 +76,14 @@ fi""".format(key = java)
         content = """#!/usr/bin/env bash
 {preamble}
 {find_java}
-{exec_str}$JAVA_EXEC_TO_USE "$@" {args}
+# A REAL_EXTERNAL_JAVA_BIN override may carry arguments; the default is one path,
+# which may contain spaces.
+if [[ -n "$REAL_EXTERNAL_JAVA_BIN" ]]; then
+  JAVA_CMD=($JAVA_EXEC_TO_USE)
+else
+  JAVA_CMD=("$JAVA_EXEC_TO_USE")
+fi
+{exec_str}"${{JAVA_CMD[@]}}" "$@" {args}
 """.format(
             preamble = wrapper_preamble,
             find_java = find_java,

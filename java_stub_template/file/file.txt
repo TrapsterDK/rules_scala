@@ -196,6 +196,13 @@ export JAVA_RUNFILES
 # The java wrapper reads this to find java when there is no runfiles tree.
 export RUNFILES_MANIFEST_FILE="${RUNFILES_MANIFEST:-${JAVA_RUNFILES}/MANIFEST}"
 export RUNFILES_MANIFEST_ONLY=%runfiles_manifest_only%
+# Without a runfiles tree (--noenable_runfiles), JAVA_RUNFILES is a directory that holds
+# the MANIFEST but not the workspace's files. Tell Java runfiles libraries (e.g. the
+# scala_test runner) to use the manifest; a launch outside `bazel test` does not inherit
+# this from Bazel.
+if [[ -z "$RUNFILES_MANIFEST_ONLY" && -n "$RUNFILES_MANIFEST" && ! -d "$JAVA_RUNFILES/%workspace_prefix%" ]]; then
+  export RUNFILES_MANIFEST_ONLY=1
+fi
 
 if [ -z "$RUNFILES_MANIFEST_ONLY" ]; then
   function rlocation() {
@@ -253,7 +260,26 @@ function runfiles_manifest_paths() {
     || die "cannot find runfile %s: no runfiles tree under '%s' and no runfiles manifest" "${1%%:*}" "$JAVA_RUNFILES"
   # Keys of external files arrive as <workspace>/../<repo>/<path>; the manifest lists <repo>/<path>.
   paths=$(awk -v keys="$1" '
-    { sub(/\r$/, ""); i = index($0, " "); if (i > 1) path[substr($0, 1, i - 1)] = substr($0, i + 1) }
+    # A line that starts with a space has an escaped key (\s, \n, \b for space, newline,
+    # backslash) and an escaped target (\n, \b only).
+    function unescape(str, spaces) {
+      if (spaces) gsub(/\\s/, " ", str)
+      gsub(/\\n/, "\n", str)
+      gsub(/\\b/, "\\", str)
+      return str
+    }
+    {
+      sub(/\r$/, "")
+      escaped = substr($0, 1, 1) == " "
+      line = escaped ? substr($0, 2) : $0
+      i = index(line, " ")
+      if (i > 1) {
+        manifest_key = substr(line, 1, i - 1)
+        target = substr(line, i + 1)
+        if (escaped) { manifest_key = unescape(manifest_key, 1); target = unescape(target, 0) }
+        path[manifest_key] = target
+      }
+    }
     END {
       n = split(keys, key, ":")
       for (j = 1; j <= n; j++) {
@@ -281,6 +307,14 @@ function runfile_path() {
 # Set JAVABIN to the path to the JVM launcher.
 %javabin%
 
+# A JAVABIN override may carry arguments, so it is split into words. The default is a
+# single path, which may contain spaces.
+if [[ -n "$REAL_EXTERNAL_JAVA_BIN" ]]; then
+  JAVABIN_CMD=($JAVABIN)
+else
+  JAVABIN_CMD=("$JAVABIN")
+fi
+
 if [[ "$PRINT_JAVABIN" == 1 || "%java_start_class%" == "--print_javabin" ]]; then
   echo -n "$JAVABIN"
   exit 0
@@ -298,10 +332,22 @@ else
   RUNPATH="${RUNPATH#$PWD/}"
   CLASSPATH=%classpath%
   # Without a runfiles tree (--noenable_runfiles) the jars are not under RUNPATH, so take
-  # each jar from the runfiles manifest. `bazel run` still creates an empty RUNPATH, so
-  # test for a jar rather than for the directory.
-  if [[ ! -e "${CLASSPATH%%:*}" ]]; then
-    CLASSPATH=$(RUNPATH="%workspace_prefix%"; runfiles_manifest_paths %classpath%) || exit 1
+  # each jar missing from the tree from the runfiles manifest. `bazel run` still creates
+  # an empty RUNPATH, so test for each jar rather than for the directory.
+  IFS=: read -ra tree_jars <<< "$CLASSPATH"
+  IFS=: read -ra jar_keys <<< "$(RUNPATH="%workspace_prefix%"; echo %classpath%)"
+  missing_keys=()
+  for i in "${!tree_jars[@]}"; do
+    [[ -e "${tree_jars[i]}" ]] || missing_keys+=("${jar_keys[i]}")
+  done
+  if (( ${#missing_keys[@]} > 0 )); then
+    manifest_jars=$(IFS=:; runfiles_manifest_paths "${missing_keys[*]}") || exit 1
+    IFS=: read -ra manifest_jars <<< "$manifest_jars"
+    j=0
+    for i in "${!tree_jars[@]}"; do
+      [[ -e "${tree_jars[i]}" ]] || tree_jars[i]="${manifest_jars[j++]}"
+    done
+    CLASSPATH=$(IFS=:; echo "${tree_jars[*]}")
   fi
 fi
 
@@ -395,7 +441,7 @@ function create_and_run_classpath_jar() {
     die "ERROR: $self failed because $JARBIN failed"
 
   # Execute JAVA command
-  $JAVABIN -classpath "$MANIFEST_JAR_FILE" "${ARGS[@]}"
+  "${JAVABIN_CMD[@]}" -classpath "$MANIFEST_JAR_FILE" "${ARGS[@]}"
   exit_code=$?
   rm -f "$MANIFEST_FILE"
   rm -f "$MANIFEST_JAR_FILE"
@@ -404,8 +450,12 @@ function create_and_run_classpath_jar() {
 
 function run_test_with_argument_file() {
   ARGS_FILE="$(mktemp -t XXXXXXXX.args)"
-  echo "-cp "$CLASSPATH >> $ARGS_FILE
-  $JAVABIN @$ARGS_FILE "${ARGS[@]}"
+  # Java argument files treat `#` as a comment start and split on spaces unless the
+  # value is quoted, in which case `\` and `"` need escaping.
+  local quoted_classpath="${CLASSPATH//\\/\\\\}"
+  quoted_classpath="${quoted_classpath//\"/\\\"}"
+  printf -- '-cp "%s"\n' "$quoted_classpath" >> "$ARGS_FILE"
+  "${JAVABIN_CMD[@]}" "@$ARGS_FILE" "${ARGS[@]}"
   exit_code=$?
   rm -f "$ARGS_FILE"
   exit $exit_code
@@ -434,5 +484,5 @@ if is_windows && (("${#CLASSPATH}" > ${CLASSPATH_LIMIT} )); then
 elif (("${#CLASSPATH}" > ${CLASSPATH_LIMIT})); then
   run_test_with_large_classpath "$JARBIN"
 else
-  exec $JAVABIN -classpath "$CLASSPATH" "${ARGS[@]}"
+  exec "${JAVABIN_CMD[@]}" -classpath "$CLASSPATH" "${ARGS[@]}"
 fi
