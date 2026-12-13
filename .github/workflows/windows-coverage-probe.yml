@@ -1,0 +1,65 @@
+name: windows coverage probe
+on:
+  push:
+    branches: [test/2063-windows-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coverage:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        bazel: [7.7.1, 8.x, 9.x]
+        fix: [without, with]
+        include:
+          - {os: windows-11-arm, bazel: 9.x, fix: without}
+          - {os: windows-11-arm, bazel: 9.x, fix: with}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+      BAZEL_SH: C:\Program Files\Git\bin\bash.exe
+      MSYS2_ARG_CONV_EXCL: "*"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install bazelisk
+        run: |
+          arch=amd64; [ "$RUNNER_ARCH" = ARM64 ] && arch=arm64
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/bazel.exe" "https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-windows-$arch.exe"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Drop the fix
+        if: matrix.fix == 'without'
+        # The PR head before the fix.
+        run: git checkout 8dd05168ee58e96fbfdad22724a91a61d0ac2a23 -- scala/
+      - name: Coverage
+        run: |
+          set -u
+          status=0
+          for limit in default 0 100000; do
+            args=()
+            [ "$limit" != default ] && args=("--test_arg=--wrapper_script_flag=--classpath_limit=$limit")
+            echo "::group::coverage classpath_limit=$limit"
+            bazel coverage --noannounce_rc --lockfile_mode=update --test_output=errors \
+              "${args[@]}" //test/coverage_scalatest:test-scalatest || { echo "bazel coverage failed"; status=1; }
+            echo "::endgroup::"
+            dat=bazel-testlogs/test/coverage_scalatest/test-scalatest/coverage.dat
+            log=bazel-testlogs/test/coverage_scalatest/test-scalatest/test.log
+            if [ -f "$log" ]; then grep -E "Exception|Classpath JAR|NoClassDefFoundError" "$log" | head -5 || true; fi
+            if [ -f "$dat" ] && grep -q '^SF:test/coverage_scalatest/A1.scala' "$dat"; then
+              echo "classpath_limit=$limit: report has $(grep -c '^SF:' "$dat") source files"
+              grep '^SF:' "$dat"
+            else
+              echo "classpath_limit=$limit: coverage report is missing or empty"
+              status=1
+            fi
+          done
+          bazel shutdown
+          exit $status
