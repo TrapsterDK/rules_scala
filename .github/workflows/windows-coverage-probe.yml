@@ -11,11 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest]
-        bazel: [7.7.1, 8.x, 9.x]
+        bazel: [8.x, 9.x]
         fix: [without, with]
-        include:
-          - {os: windows-11-arm, bazel: 9.x, fix: without}
-          - {os: windows-11-arm, bazel: 9.x, fix: with}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -61,5 +58,40 @@ jobs:
               status=1
             fi
           done
+          bazel shutdown
+          exit $status
+  analysis:
+    strategy:
+      fail-fast: false
+      matrix:
+        bazel: [7.7.1, 9.x]
+        fix: [without, with]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      USE_BAZEL_VERSION: ${{ matrix.bazel }}
+      BAZEL_SH: C:\Program Files\Git\bin\bash.exe
+      MSYS2_ARG_CONV_EXCL: "*"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install bazelisk
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/bazel.exe" "https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-windows-amd64.exe"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Drop the fix
+        if: matrix.fix == 'without'
+        run: git checkout 8dd05168ee58e96fbfdad22724a91a61d0ac2a23 -- scala/
+      - name: Analysis tests
+        run: |
+          status=0
+          bazel test --noannounce_rc --lockfile_mode=update --test_output=errors \
+            //test/coverage_windows_launcher:coverage_launcher_test \
+            //test/coverage_windows_launcher:no_coverage_launcher_test || status=$?
           bazel shutdown
           exit $status

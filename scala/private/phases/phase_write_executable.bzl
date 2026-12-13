@@ -137,17 +137,17 @@ def _write_executable_windows(ctx, executable, rjars, main_class, jvm_flags, wra
         return []
 
     # The launcher passes a classpath longer than its limit (7000 characters
-    # after runfiles lookup, so most scala_test targets) to Java as a jar that
-    # holds only a manifest with relative `Class-Path` entries. Then the
-    # runner's class loader sees only that jar, and finds no instrumented
-    # classes. With JACOCO_IS_JAR_WRAPPED, the runner reads the manifest
-    # instead, fails to parse the relative entries as URLs (it prints the
-    # MalformedURLException), and falls back to the jars listed in
-    # JACOCO_METADATA_JAR, relative to JACOCO_JAVA_RUNFILES_ROOT. Both are
-    # relative to the test's working directory, the workspace directory in the
-    # runfiles tree, since the exe launcher cannot expand variables in them.
-    # A classpath under the limit has several entries, which the runner uses
-    # directly. The fallback needs a runfiles tree (`--enable_runfiles`).
+    # after runfiles lookup) to Java as a jar that holds only a manifest with
+    # relative `Class-Path` entries. Then the runner's class loader sees only
+    # that jar and finds no instrumented classes. With JACOCO_IS_JAR_WRAPPED,
+    # the runner reads the manifest instead, fails to parse the relative entries
+    # as URLs (it prints the MalformedURLException), and falls back to the jars
+    # listed in JACOCO_METADATA_JAR, relative to JACOCO_JAVA_RUNFILES_ROOT.
+    # RunEnvironmentInfo values are not expanded at run time, so both paths are
+    # relative to the test's working directory, the workspace directory of the
+    # runfiles tree. The fallback therefore needs a runfiles tree
+    # (`--enable_runfiles`). A classpath under the limit has several entries,
+    # which the runner uses directly.
     jacoco_metadata_file = ctx.actions.declare_file(
         "%s.jacoco_metadata.txt" % ctx.attr.name,
         sibling = executable,
